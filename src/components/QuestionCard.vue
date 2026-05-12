@@ -12,15 +12,28 @@
     </div>
     <section>
       <h4>题目正文</h4>
-      <p class="text-block">{{ question.questionText || '暂无题目正文' }}</p>
+      <RichMathContent :text="question.questionText" empty-text="暂无题目正文" />
+      <div v-if="question.images?.length" class="image-grid">
+        <a
+          v-for="image in question.images"
+          :key="image.fileID"
+          class="question-image"
+          :href="image.url || image.fileID"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <img :src="image.url || image.fileID" :alt="image.name" />
+          <span>{{ image.name }}</span>
+        </a>
+      </div>
     </section>
     <section v-if="question.idea">
       <h4>解题思路</h4>
-      <p class="text-block">{{ question.idea }}</p>
+      <RichMathContent :text="question.idea" />
     </section>
     <el-collapse>
       <el-collapse-item title="详细解析" name="answer">
-        <p class="text-block">{{ question.answerText || '暂无详细解析' }}</p>
+        <RichMathContent :text="question.answerText" empty-text="暂无详细解析" />
       </el-collapse-item>
     </el-collapse>
   </article>
@@ -28,6 +41,7 @@
 
 <script setup lang="ts">
 import type { Difficulty, Question } from '@/types/models'
+import RichMathContent from './RichMathContent.vue'
 
 defineProps<{
   question: Question
@@ -72,5 +86,37 @@ h4 {
   margin-top: 6px;
   color: #7a8da0;
   font-size: 13px;
+}
+
+.image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.question-image {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid #e2ebf3;
+  border-radius: 8px;
+  background: #f8fbff;
+  color: #52677c;
+  font-size: 12px;
+}
+
+.question-image img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #eef3f8;
+}
+
+.question-image span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

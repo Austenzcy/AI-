@@ -35,6 +35,7 @@ import NodeTreePanel from '@/components/NodeTreePanel.vue'
 import QuestionCard from '@/components/QuestionCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { bankService } from '@/services/bankService'
+import { resolveQuestionImageUrls } from '@/services/storageService'
 import { useUserStore } from '@/stores/userStore'
 import type { BankDetail, BankNode } from '@/types/models'
 
@@ -61,6 +62,7 @@ const filteredQuestions = computed(() => {
 onMounted(async () => {
   await userStore.loadCurrentUser()
   detail.value = await bankService.getBankDetail(props.bankId)
+  await resolveQuestionImageUrls(detail.value.questions)
   selectedNode.value = detail.value.nodes[0] || null
 })
 </script>

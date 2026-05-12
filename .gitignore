@@ -3,6 +3,7 @@ dist/
 
 .env
 .env.local
+.env.production
 .env.*.local
 
 *.log
@@ -18,3 +19,4 @@ Thumbs.db
 
 .vscode/
 .idea/
+.agents/

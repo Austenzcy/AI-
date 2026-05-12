@@ -10,6 +10,7 @@ const collections = {
   nodes: db.collection('bank_nodes'),
   questions: db.collection('questions'),
   favorites: db.collection('favorites'),
+  materials: db.collection('materials'),
 }
 
 const bankTemplates = [
@@ -78,13 +79,171 @@ function normalizeBank(bank) {
   }
 }
 
-async function currentUser(context) {
-  const id = context.OPENID || context.WX_OPENID || context.UNIONID || 'anonymous'
+function normalizeImages(images) {
+  return (images || []).map((image) => {
+    if (typeof image === 'string') {
+      return {
+        fileID: image,
+        url: image,
+        name: '题目图片',
+        size: 0,
+        type: '',
+        createdAt: now(),
+      }
+    }
+    return {
+      fileID: image.fileID,
+      url: image.url || '',
+      name: image.name || '题目图片',
+      size: image.size || 0,
+      type: image.type || '',
+      createdAt: image.createdAt || now(),
+    }
+  })
+}
+
+function normalizeQuestion(question) {
+  return {
+    ...question,
+    images: normalizeImages(question.images),
+    isFeatured: question.isFeatured ?? false,
+    featuredReason: question.featuredReason || '',
+    featuredAt: question.featuredAt ?? null,
+    contentFormat: question.contentFormat || 'plain',
+  }
+}
+
+function normalizeMaterial(material) {
+  return {
+    ...material,
+    description: material.description || '',
+    school: material.school || '',
+    year: material.year || '',
+    fileUrl: material.fileUrl || '',
+    downloadCount: material.downloadCount || 0,
+  }
+}
+
+function normalizeLoginType(identity) {
+  const raw = String(identity.loginType || '').toLowerCase()
+  if (raw.includes('email') || identity.email) return 'email'
+  if (raw.includes('anonymous') || raw.includes('anon')) return 'anonymous'
+  return 'unknown'
+}
+
+function cleanUpdateData(data) {
+  const cloned = { ...(data || {}) }
+  delete cloned._id
+  return cloned
+}
+
+async function safeUpdate(action, collectionName, docId, data) {
+  const updateData = cleanUpdateData(data)
+  try {
+    return await collections[collectionName].doc(docId).update(updateData)
+  } catch (err) {
+    console.error('[bankApi] update failed', {
+      action,
+      collection: collectionName,
+      docId,
+      updateKeys: Object.keys(updateData || {}),
+      err,
+    })
+    throw err
+  }
+}
+
+async function safeSet(action, collectionName, docId, data) {
+  const setData = cleanUpdateData(data)
+  try {
+    return await collections[collectionName].doc(docId).set(setData)
+  } catch (err) {
+    console.error('[bankApi] set failed', {
+      action,
+      collection: collectionName,
+      docId,
+      setKeys: Object.keys(setData || {}),
+      err,
+    })
+    throw err
+  }
+}
+
+function getCurrentUserIdentity(event, context) {
+  const auth = app.auth()
+  const userInfo = auth.getUserInfo() || {}
+  const payload = event && event.payload ? event.payload : {}
+  const clientUser = payload.clientUser || event.clientUser || {}
+
+  console.log('[bankApi] auth debug', {
+    action: event && event.action,
+    uid: userInfo.uid || '',
+    openId: userInfo.openId || '',
+    customUserId: userInfo.customUserId || '',
+    loginType: userInfo.loginType || '',
+    contextKeys: context ? Object.keys(context) : [],
+    eventKeys: event ? Object.keys(event) : [],
+    hasClientUid: Boolean(clientUser.uid),
+  })
+
+  const serverUid =
+    userInfo.uid ||
+    userInfo.customUserId ||
+    userInfo.openId ||
+    context?.OPENID ||
+    context?.openId ||
+    context?.WX_OPENID ||
+    context?.UNIONID ||
+    event?.uid ||
+    event?.userId ||
+    event?.authorId
+
+  if (serverUid) {
+    return {
+      uid: serverUid,
+      email: userInfo.email || clientUser.email || '',
+      openId: userInfo.openId || '',
+      customUserId: userInfo.customUserId || '',
+      loginType: userInfo.loginType || clientUser.loginType || '',
+      source: 'server',
+    }
+  }
+
+  if (clientUser.uid) {
+    console.warn('[bankApi] 使用前端 clientUid 兜底，仅用于 MVP 调试', {
+      action: event && event.action,
+      clientUid: clientUser.uid,
+    })
+    return {
+      uid: clientUser.uid,
+      email: clientUser.email || '',
+      openId: clientUser.openId || '',
+      customUserId: clientUser.customUserId || '',
+      loginType: clientUser.loginType || 'client-fallback',
+      source: 'client-fallback',
+    }
+  }
+
+  console.error('[bankApi] no user identity', {
+    action: event && event.action,
+    contextKeys: context ? Object.keys(context) : [],
+    eventKeys: event ? Object.keys(event) : [],
+    userInfo,
+  })
+  throw new Error('云函数未获取到用户身份，请查看 bankApi 日志中的 auth.getUserInfo 输出。')
+}
+
+async function currentUser(event, context, action = 'unknown') {
+  const identity = getCurrentUserIdentity(event, context)
+  const id = identity.uid
   const result = await collections.users.doc(id).get().catch(() => ({ data: [] }))
   if (result.data && result.data[0]) {
     const user = result.data[0]
     return {
       ...user,
+      uid: user.uid || user._id,
+      email: user.email || identity.email || '',
+      loginType: user.loginType || normalizeLoginType(identity),
       classId: user.classId ?? null,
       className: user.className ?? '',
     }
@@ -92,7 +251,10 @@ async function currentUser(context) {
   const time = now()
   const user = {
     _id: id,
+    uid: id,
     nickname: `同学${id.slice(-4)}`,
+    email: identity.email || '',
+    loginType: normalizeLoginType(identity),
     school: '',
     major: '',
     classId: null,
@@ -101,7 +263,7 @@ async function currentUser(context) {
     createdAt: time,
     updatedAt: time,
   }
-  await collections.users.add(user)
+  await safeSet(action, 'users', id, user)
   return user
 }
 
@@ -125,7 +287,7 @@ async function assertEditableBank(bankId, user) {
 async function refreshBankMeta(bankId) {
   const questions = (await collections.questions.where({ bankId }).get()).data || []
   const tags = Array.from(new Set(questions.flatMap((question) => question.tags || []))).filter(Boolean)
-  await collections.banks.doc(bankId).update({
+  await safeUpdate('refreshBankMeta', 'banks', bankId, {
     questionCount: questions.length,
     tags,
     updatedAt: now(),
@@ -186,7 +348,7 @@ exports.main = async (event, context) => {
   try {
     const action = event.action
     const payload = event.payload || {}
-    const user = await currentUser(context)
+    const user = await currentUser(event, context, action)
 
     if (action === 'getCurrentUser') return ok(user)
 
@@ -194,6 +356,8 @@ exports.main = async (event, context) => {
       const profile = payload.profile || {}
       const data = {
         nickname: profile.nickname || user.nickname,
+        email: user.email || '',
+        loginType: user.loginType || 'unknown',
         school: profile.school || '',
         major: profile.major || '',
         classId: profile.classId ?? user.classId ?? null,
@@ -201,8 +365,40 @@ exports.main = async (event, context) => {
         avatarUrl: profile.avatarUrl || '',
         updatedAt: now(),
       }
-      await collections.users.doc(user._id).update(data)
+      await safeUpdate(action, 'users', user._id, data)
       return ok({ ...user, ...data })
+    }
+
+    if (action === 'migrateUserData') {
+      const oldUid = String(payload.oldUid || '').trim()
+      if (!oldUid) return ok({ migrated: false, message: '缺少 oldUid，未执行迁移' })
+      if (oldUid === user._id) return ok({ migrated: false, message: 'uid 未变化，无需迁移' })
+
+      console.warn('[bankApi] migrateUserData start', {
+        oldUid,
+        newUid: user._id,
+      })
+
+      const bankResult = await collections.banks.where({ authorId: oldUid }).update({
+        authorId: user._id,
+        authorName: user.nickname,
+        updatedAt: now(),
+      })
+      const favoriteResult = await collections.favorites.where({ userId: oldUid }).update({
+        userId: user._id,
+      })
+      await safeUpdate(action, 'users', user._id, {
+        migratedFromUid: oldUid,
+        updatedAt: now(),
+      })
+
+      return ok({
+        migrated: true,
+        oldUid,
+        newUid: user._id,
+        banks: bankResult,
+        favorites: favoriteResult,
+      })
     }
 
     if (action === 'listMyBanks') {
@@ -244,7 +440,7 @@ exports.main = async (event, context) => {
           targetId: bank._id,
           createdAt: now(),
         })
-        await collections.banks.doc(bank._id).update({ favoriteCount: _.inc(1) })
+        await safeUpdate(action, 'banks', bank._id, { favoriteCount: _.inc(1) })
       }
       return ok(await getBank(bank._id))
     }
@@ -258,7 +454,7 @@ exports.main = async (event, context) => {
       }
       const bank = await getBank(payload.bankId)
       if (favorites.length) {
-        await collections.banks.doc(payload.bankId).update({ favoriteCount: Math.max(0, bank.favoriteCount - 1) })
+        await safeUpdate(action, 'banks', payload.bankId, { favoriteCount: Math.max(0, bank.favoriteCount - 1) })
       }
       return ok(await getBank(payload.bankId))
     }
@@ -266,10 +462,10 @@ exports.main = async (event, context) => {
     if (action === 'getBankDetail') {
       const bank = await getBank(payload.bankId)
       if (!canView(bank, user)) throw new Error('无权访问该题库')
-      await collections.banks.doc(bank._id).update({ viewCount: _.inc(1) })
+      await safeUpdate(action, 'banks', bank._id, { viewCount: _.inc(1) })
       const nodes = (await collections.nodes.where({ bankId: bank._id }).orderBy('order', 'asc').get()).data || []
       const questions = (await collections.questions.where({ bankId: bank._id }).get()).data || []
-      return ok({ bank: await getBank(bank._id), nodes, questions })
+      return ok({ bank: await getBank(bank._id), nodes, questions: questions.map(normalizeQuestion) })
     }
 
     if (action === 'createBank') {
@@ -306,7 +502,7 @@ exports.main = async (event, context) => {
     if (action === 'updateBank') {
       await assertEditableBank(payload.bankId, user)
       const input = payload.input || {}
-      await collections.banks.doc(payload.bankId).update({
+      await safeUpdate(action, 'banks', payload.bankId, {
         ...input,
         visibility: input.visibility === 'public' ? 'public' : 'private',
         updatedAt: now(),
@@ -346,7 +542,7 @@ exports.main = async (event, context) => {
       const node = (await collections.nodes.doc(payload.nodeId).get()).data[0]
       if (!node) throw new Error('节点不存在')
       await assertEditableBank(node.bankId, user)
-      await collections.nodes.doc(payload.nodeId).update({ ...(payload.input || {}), updatedAt: now() })
+      await safeUpdate(action, 'nodes', payload.nodeId, { ...(payload.input || {}), updatedAt: now() })
       await refreshBankMeta(node.bankId)
       return ok(true)
     }
@@ -375,7 +571,11 @@ exports.main = async (event, context) => {
         tags: input.tags || [],
         difficulty: input.difficulty || '基础',
         source: input.source || '',
-        images: [],
+        images: normalizeImages(input.images),
+        isFeatured: input.isFeatured ?? false,
+        featuredReason: input.featuredReason || '',
+        featuredAt: input.isFeatured ? input.featuredAt || time : null,
+        contentFormat: input.contentFormat || 'plain',
         createdAt: time,
         updatedAt: time,
       }
@@ -388,7 +588,15 @@ exports.main = async (event, context) => {
       const question = (await collections.questions.doc(payload.questionId).get()).data[0]
       if (!question) throw new Error('题目不存在')
       await assertEditableBank(question.bankId, user)
-      await collections.questions.doc(payload.questionId).update({ ...(payload.input || {}), updatedAt: now() })
+      const input = payload.input || {}
+      const updateData = { ...input, updatedAt: now() }
+      if (input.images !== undefined) updateData.images = normalizeImages(input.images)
+      const willBeFeatured = input.isFeatured ?? question.isFeatured ?? false
+      updateData.isFeatured = willBeFeatured
+      updateData.featuredReason = input.featuredReason ?? question.featuredReason ?? ''
+      updateData.featuredAt = willBeFeatured ? input.featuredAt || question.featuredAt || now() : null
+      updateData.contentFormat = input.contentFormat || question.contentFormat || 'plain'
+      await safeUpdate(action, 'questions', payload.questionId, updateData)
       await refreshBankMeta(question.bankId)
       return ok(true)
     }
@@ -444,7 +652,7 @@ exports.main = async (event, context) => {
       }
       for (const node of copiedNodes) {
         if (node.oldParentId && nodeIdMap[node.oldParentId]) {
-          await collections.nodes.doc(node.newId).update({ parentId: nodeIdMap[node.oldParentId] })
+          await safeUpdate(action, 'nodes', node.newId, { parentId: nodeIdMap[node.oldParentId] })
         }
       }
       for (const question of sourceQuestions) {
@@ -458,7 +666,7 @@ exports.main = async (event, context) => {
         delete copiedQuestion._id
         await collections.questions.add(copiedQuestion)
       }
-      await collections.banks.doc(sourceBank._id).update({ copyCount: _.inc(1) })
+      await safeUpdate(action, 'banks', sourceBank._id, { copyCount: _.inc(1) })
       await refreshBankMeta(newBankId)
       return ok(await getBank(newBankId))
     }
@@ -481,8 +689,119 @@ exports.main = async (event, context) => {
               .toLowerCase()
               .includes(keyword)
           })
-          .map((question) => ({ question, bank: bankMap.get(question.bankId), node: nodeMap.get(question.nodeId) })),
+          .map((question) => {
+            const normalizedQuestion = normalizeQuestion(question)
+            return { question: normalizedQuestion, bank: bankMap.get(normalizedQuestion.bankId), node: nodeMap.get(normalizedQuestion.nodeId) }
+          }),
       )
+    }
+
+    if (action === 'listFeaturedQuestions') {
+      const publicBanks = ((await collections.banks.where({ visibility: 'public' }).get()).data || []).map(normalizeBank)
+      if (!publicBanks.length) return ok([])
+      const bankMap = new Map(publicBanks.map((bank) => [bank._id, bank]))
+      const questions =
+        (await collections.questions.where({ bankId: _.in(publicBanks.map((bank) => bank._id)), isFeatured: true }).get()).data || []
+      const nodes = (await collections.nodes.where({ bankId: _.in(publicBanks.map((bank) => bank._id)) }).get()).data || []
+      const nodeMap = new Map(nodes.map((node) => [node._id, node]))
+      return ok(
+        questions
+          .map(normalizeQuestion)
+          .map((question) => ({
+            question,
+            bank: bankMap.get(question.bankId),
+            node: nodeMap.get(question.nodeId),
+          }))
+          .filter((item) => item.bank)
+          .sort((a, b) =>
+            String(b.question.featuredAt || b.question.updatedAt).localeCompare(String(a.question.featuredAt || a.question.updatedAt)),
+          )
+          .slice(0, 1),
+      )
+    }
+
+    if (action === 'listMaterials') {
+      const keyword = String(payload.keyword || '').trim().toLowerCase()
+      const category = String(payload.category || '')
+      const course = String(payload.course || '').trim().toLowerCase()
+      const sortBy = String(payload.sortBy || 'latest')
+      const materials = ((await collections.materials.get()).data || []).map(normalizeMaterial)
+      return ok(
+        materials
+          .filter((material) => {
+            const matchesKeyword =
+              !keyword ||
+              [
+                material.title,
+                material.description,
+                material.course,
+                material.school,
+                material.year,
+                material.fileName,
+                material.uploaderName,
+              ]
+                .join(' ')
+                .toLowerCase()
+                .includes(keyword)
+            return (
+              matchesKeyword &&
+              (!category || material.category === category) &&
+              (!course || String(material.course || '').toLowerCase().includes(course))
+            )
+          })
+          .sort((a, b) =>
+            sortBy === 'downloads'
+              ? (b.downloadCount || 0) - (a.downloadCount || 0) ||
+                String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+              : String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
+          ),
+      )
+    }
+
+    if (action === 'createMaterial') {
+      const input = payload.input || {}
+      const time = now()
+      const material = {
+        title: String(input.title || '').trim(),
+        description: input.description || '',
+        category: input.category || '其他',
+        course: input.course || '线性代数',
+        school: input.school || '',
+        year: input.year || '',
+        fileID: input.fileID,
+        fileUrl: input.fileUrl || '',
+        fileName: input.fileName,
+        fileType: input.fileType || '',
+        fileSize: input.fileSize || 0,
+        uploaderId: user._id,
+        uploaderName: user.nickname,
+        downloadCount: 0,
+        createdAt: time,
+        updatedAt: time,
+      }
+      if (!material.title) throw new Error('资料标题不能为空')
+      if (!material.fileID) throw new Error('资料文件不能为空')
+      const result = await collections.materials.add(material)
+      return ok({ ...material, _id: result.id })
+    }
+
+    if (action === 'incrementMaterialDownloadCount') {
+      const material = (await collections.materials.doc(payload.materialId).get()).data[0]
+      if (!material) throw new Error('资料不存在')
+      await safeUpdate(action, 'materials', payload.materialId, {
+        downloadCount: _.inc(1),
+        updatedAt: now(),
+      })
+      const updated = (await collections.materials.doc(payload.materialId).get()).data[0]
+      return ok(normalizeMaterial(updated))
+    }
+
+    if (action === 'deleteMaterial') {
+      const material = (await collections.materials.doc(payload.materialId).get()).data[0]
+      if (!material) throw new Error('资料不存在')
+      if (material.uploaderId !== user._id) throw new Error('只有上传者可以删除资料')
+      await collections.materials.doc(payload.materialId).remove()
+      return ok(true)
     }
 
     throw new Error(`未知操作：${action}`)

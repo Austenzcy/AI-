@@ -1,10 +1,16 @@
 export type Visibility = 'private' | 'class' | 'public'
 export type NodeType = '大类' | '题型' | '小技巧' | '其他'
 export type Difficulty = '基础' | '中等' | '困难'
+export type LoginType = 'anonymous' | 'email' | 'unknown'
+export type ContentFormat = 'plain' | 'markdown'
+export type MaterialCategory = '往年试卷' | '复习笔记' | '课程讲义' | '题型整理' | '其他'
 
 export interface User {
   _id: string
+  uid?: string
   nickname: string
+  email?: string
+  loginType?: LoginType
   school?: string
   major?: string
   classId?: string | null
@@ -50,6 +56,15 @@ export interface BankNode {
   updatedAt: string
 }
 
+export interface QuestionImage {
+  fileID: string
+  url?: string
+  name: string
+  size: number
+  type: string
+  createdAt: string
+}
+
 export interface Question {
   _id: string
   bankId: string
@@ -61,7 +76,11 @@ export interface Question {
   tags: string[]
   difficulty: Difficulty
   source: string
-  images: string[]
+  images: QuestionImage[]
+  isFeatured?: boolean
+  featuredReason?: string
+  featuredAt?: string | null
+  contentFormat?: ContentFormat
   createdAt: string
   updatedAt: string
 }
@@ -72,6 +91,26 @@ export interface Favorite {
   targetType: 'bank'
   targetId: string
   createdAt: string
+}
+
+export interface Material {
+  _id: string
+  title: string
+  description: string
+  category: MaterialCategory
+  course: string
+  school?: string
+  year?: string
+  fileID: string
+  fileUrl?: string
+  fileName: string
+  fileType: string
+  fileSize: number
+  uploaderId: string
+  uploaderName: string
+  downloadCount: number
+  createdAt: string
+  updatedAt: string
 }
 
 export interface BankDetail {
@@ -86,6 +125,12 @@ export interface SearchResult {
   node?: BankNode
 }
 
+export interface FeaturedQuestion {
+  question: Question
+  bank: Bank
+  node?: BankNode
+}
+
 export type BankInput = Pick<Bank, 'title' | 'description' | 'course' | 'school' | 'visibility'> & {
   templateId?: string | null
   createdFromTemplate?: boolean
@@ -95,5 +140,33 @@ export type NodeInput = Pick<BankNode, 'bankId' | 'parentId' | 'nodeName' | 'nod
 
 export type QuestionInput = Pick<
   Question,
-  'bankId' | 'nodeId' | 'title' | 'questionText' | 'idea' | 'answerText' | 'tags' | 'difficulty' | 'source'
+  | 'bankId'
+  | 'nodeId'
+  | 'title'
+  | 'questionText'
+  | 'idea'
+  | 'answerText'
+  | 'tags'
+  | 'difficulty'
+  | 'source'
+  | 'images'
+  | 'isFeatured'
+  | 'featuredReason'
+  | 'featuredAt'
+  | 'contentFormat'
+>
+
+export type MaterialInput = Pick<
+  Material,
+  | 'title'
+  | 'description'
+  | 'category'
+  | 'course'
+  | 'school'
+  | 'year'
+  | 'fileID'
+  | 'fileUrl'
+  | 'fileName'
+  | 'fileType'
+  | 'fileSize'
 >

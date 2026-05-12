@@ -21,7 +21,7 @@
       />
     </div>
     <EmptyState v-else title="还没有自己的题库" description="从一个期末题型库开始，慢慢整理出自己的方法地图。" />
-    <BankFormDialog v-model="dialogVisible" :bank="editingBank" @submit="saveBank" />
+    <BankFormDialog v-model="dialogVisible" :bank="editingBank" :saving="saving" @submit="saveBank" />
   </div>
 </template>
 
@@ -40,11 +40,21 @@ const router = useRouter()
 const banks = ref<Bank[]>([])
 const dialogVisible = ref(false)
 const editingBank = ref<Bank | null>(null)
+const saving = ref(false)
 
 onMounted(loadBanks)
 
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : '云函数调用失败，请查看控制台日志'
+}
+
 async function loadBanks() {
-  banks.value = await bankService.listMyBanks()
+  try {
+    banks.value = await bankService.listMyBanks()
+  } catch (error) {
+    console.error('[MyBanksView] load banks failed', error)
+    ElMessage.error(`加载失败：${errorMessage(error)}`)
+  }
 }
 
 function openCreate() {
@@ -58,16 +68,24 @@ function openEdit(bank: Bank) {
 }
 
 async function saveBank(input: BankInput) {
-  if (editingBank.value) {
-    await bankService.updateBank(editingBank.value._id, input)
-    ElMessage.success('题库已更新')
-  } else {
-    const bank = await bankService.createBank(input)
-    ElMessage.success('题库已创建')
-    router.push(`/bank/${bank._id}/edit`)
+  saving.value = true
+  try {
+    if (editingBank.value) {
+      await bankService.updateBank(editingBank.value._id, input)
+      ElMessage.success('题库已更新')
+    } else {
+      const bank = await bankService.createBank(input)
+      ElMessage.success('题库已创建')
+      router.push(`/bank/${bank._id}/edit`)
+    }
+    dialogVisible.value = false
+    await loadBanks()
+  } catch (error) {
+    console.error('[MyBanksView] save bank failed', error)
+    ElMessage.error(`保存失败：${errorMessage(error)}`)
+  } finally {
+    saving.value = false
   }
-  dialogVisible.value = false
-  await loadBanks()
 }
 
 async function deleteBank(bank: Bank) {

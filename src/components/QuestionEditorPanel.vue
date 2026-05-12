@@ -8,7 +8,7 @@
       <el-button v-if="question && editable" type="primary" :disabled="!form.title.trim()" @click="submit">保存题目</el-button>
     </div>
     <EmptyState v-if="!selectedNode" title="请选择左侧节点" description="题目需要放在具体的大类、题型或小技巧下面。" />
-    <el-form v-else label-position="top" :model="form" class="editor-form">
+    <el-form v-else label-position="top" :model="form" class="editor-form" @paste="handlePaste">
       <el-form-item label="题目标题">
         <el-input v-model="form.title" :disabled="!editable" placeholder="例如：基础解系向量个数判断" />
       </el-form-item>
@@ -36,6 +36,37 @@
       <el-form-item label="标签">
         <el-input v-model="tagText" :disabled="!editable" placeholder="用逗号或空格分隔，例如：秩，基础解系" />
       </el-form-item>
+      <el-form-item label="题目图片">
+        <div class="image-uploader">
+          <div class="image-actions">
+            <el-button :loading="uploading" :disabled="!editable || form.images.length >= 5" @click="fileInput?.click()">
+              上传图片
+            </el-button>
+            <span>也可以直接粘贴截图</span>
+            <input ref="fileInput" class="file-input" type="file" accept="image/png,image/jpg,image/jpeg,image/webp" multiple @change="handleFileSelect" />
+          </div>
+          <div v-if="form.images.length" class="preview-grid">
+            <div v-for="image in form.images" :key="image.fileID" class="preview-card">
+              <img :src="image.url || image.fileID" :alt="image.name" />
+              <div class="preview-info">
+                <span>{{ image.name }}</span>
+                <el-button v-if="editable" link type="danger" @click="removeImage(image.fileID)">删除</el-button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </el-form-item>
+      <el-form-item label="好题推介">
+        <el-checkbox v-model="form.isFeatured" :disabled="!editable">设为好题推介</el-checkbox>
+        <el-input
+          v-if="form.isFeatured"
+          v-model="form.featuredReason"
+          :disabled="!editable"
+          type="textarea"
+          :rows="3"
+          placeholder="写一句推荐理由，例如：这道题很好地串起了秩与基础解系。"
+        />
+      </el-form-item>
       <el-button v-if="!question && editable" type="primary" :disabled="!form.title.trim()" @click="submit">创建题目</el-button>
     </el-form>
   </section>
@@ -43,8 +74,11 @@
 
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
-import type { BankNode, Difficulty, Question, QuestionInput } from '@/types/models'
+import { ElMessage } from 'element-plus'
+import type { BankNode, Difficulty, Question, QuestionImage, QuestionInput } from '@/types/models'
 import { parseTags, stringifyTags } from '@/utils/tags'
+import { uploadQuestionImage, validateQuestionImage } from '@/services/storageService'
+import { useUserStore } from '@/stores/userStore'
 import EmptyState from './EmptyState.vue'
 
 const props = defineProps<{
@@ -58,6 +92,10 @@ const emit = defineEmits<{
   save: [questionId: string | null, input: QuestionInput]
 }>()
 
+const userStore = useUserStore()
+const fileInput = ref<HTMLInputElement | null>(null)
+const uploading = ref(false)
+const tempUploadId = ref(`temp-${Date.now()}`)
 const form = reactive({
   title: '',
   questionText: '',
@@ -65,6 +103,9 @@ const form = reactive({
   answerText: '',
   difficulty: '基础' as Difficulty,
   source: '',
+  images: [] as QuestionImage[],
+  isFeatured: false,
+  featuredReason: '',
 })
 const tagText = ref('')
 
@@ -77,10 +118,50 @@ watch(
     form.answerText = question?.answerText || ''
     form.difficulty = question?.difficulty || '基础'
     form.source = question?.source || ''
+    form.images = question?.images ? [...question.images] : []
+    form.isFeatured = Boolean(question?.isFeatured)
+    form.featuredReason = question?.featuredReason || ''
     tagText.value = question ? stringifyTags(question.tags) : ''
+    if (!question) tempUploadId.value = `temp-${Date.now()}`
   },
   { immediate: true },
 )
+
+async function uploadFiles(files: File[]) {
+  if (!props.editable || !files.length) return
+  uploading.value = true
+  try {
+    const userId = userStore.currentUser?._id || 'guest'
+    for (const file of files) {
+      validateQuestionImage(file, form.images.length)
+      const image = await uploadQuestionImage(file, userId, props.question?._id || tempUploadId.value)
+      form.images.push(image)
+    }
+    ElMessage.success('图片上传成功')
+  } catch (error) {
+    console.error('[QuestionEditorPanel] upload image failed', error)
+    ElMessage.error(error instanceof Error ? error.message : '图片上传失败，请稍后重试')
+  } finally {
+    uploading.value = false
+    if (fileInput.value) fileInput.value.value = ''
+  }
+}
+
+function handleFileSelect(event: Event) {
+  const input = event.target as HTMLInputElement
+  uploadFiles(Array.from(input.files || []))
+}
+
+function handlePaste(event: ClipboardEvent) {
+  const files = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith('image/'))
+  if (!files.length) return
+  event.preventDefault()
+  uploadFiles(files)
+}
+
+function removeImage(fileID: string) {
+  form.images = form.images.filter((image) => image.fileID !== fileID)
+}
 
 function submit() {
   if (!props.selectedNode) return
@@ -90,6 +171,11 @@ function submit() {
     ...form,
     title: form.title.trim(),
     tags: parseTags(tagText.value),
+    images: [...form.images],
+    isFeatured: form.isFeatured,
+    featuredReason: form.featuredReason.trim(),
+    featuredAt: form.isFeatured ? props.question?.featuredAt || new Date().toISOString() : null,
+    contentFormat: 'plain',
   })
 }
 </script>
@@ -134,6 +220,62 @@ p {
   display: grid;
   grid-template-columns: 160px 1fr;
   gap: 12px;
+}
+
+.image-uploader {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+}
+
+.image-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #7a8da0;
+  font-size: 13px;
+}
+
+.file-input {
+  display: none;
+}
+
+.preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 10px;
+}
+
+.preview-card {
+  padding: 8px;
+  border: 1px solid #e2ebf3;
+  border-radius: 8px;
+  background: #f8fbff;
+}
+
+.preview-card img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #eef3f8;
+}
+
+.preview-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.preview-info span {
+  min-width: 0;
+  overflow: hidden;
+  color: #52677c;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 720px) {

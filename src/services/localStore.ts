@@ -5,8 +5,12 @@ import type {
   BankInput,
   BankNode,
   Favorite,
+  FeaturedQuestion,
+  Material,
+  MaterialInput,
   NodeInput,
   Question,
+  QuestionImage,
   QuestionInput,
   SearchResult,
   User,
@@ -21,6 +25,7 @@ interface LocalDb {
   nodes: BankNode[]
   questions: Question[]
   favorites: Favorite[]
+  materials: Material[]
 }
 
 const DB_KEY = 'la_assistant_db'
@@ -50,8 +55,9 @@ function migrateDb(db: Partial<LocalDb>): LocalDb {
     })),
     banks: (db.banks || []).map(normalizeBank),
     nodes: db.nodes || [],
-    questions: db.questions || [],
+    questions: (db.questions || []).map(normalizeQuestion),
     favorites: db.favorites || [],
+    materials: db.materials || [],
   }
 }
 
@@ -69,6 +75,40 @@ function normalizeBank(bank: Bank): Bank {
     viewCount: bank.viewCount ?? 0,
     copyCount: bank.copyCount ?? 0,
     tags: bank.tags || [],
+  }
+}
+
+function normalizeImages(images: Array<QuestionImage | string> | undefined): QuestionImage[] {
+  return (images || []).map((image) => {
+    if (typeof image === 'string') {
+      return {
+        fileID: image,
+        url: image,
+        name: '题目图片',
+        size: 0,
+        type: '',
+        createdAt: nowIso(),
+      }
+    }
+    return {
+      fileID: image.fileID,
+      url: image.url || image.fileID,
+      name: image.name || '题目图片',
+      size: image.size || 0,
+      type: image.type || '',
+      createdAt: image.createdAt || nowIso(),
+    }
+  })
+}
+
+function normalizeQuestion(question: Question): Question {
+  return {
+    ...question,
+    images: normalizeImages(question.images as unknown as Array<QuestionImage | string>),
+    isFeatured: question.isFeatured ?? false,
+    featuredReason: question.featuredReason || '',
+    featuredAt: question.featuredAt ?? null,
+    contentFormat: question.contentFormat || 'plain',
   }
 }
 
@@ -153,11 +193,16 @@ function seedDb(): LocalDb {
         difficulty: '基础',
         source: '自整理',
         images: [],
+        isFeatured: true,
+        featuredReason: '用一道小题把未知量个数、秩和基础解系个数的关系串起来。',
+        featuredAt: time,
+        contentFormat: 'plain',
         createdAt: time,
         updatedAt: time,
       },
     ],
     favorites: [],
+    materials: [],
   }
 }
 
@@ -284,6 +329,10 @@ export const localApi = {
     })
     writeDb(db)
     return user
+  },
+
+  async migrateUserData(_oldUid?: string) {
+    return { migrated: false, message: '本地模式不需要迁移用户数据' }
   },
 
   async listMyBanks() {
@@ -484,7 +533,11 @@ export const localApi = {
       tags: input.tags || [],
       difficulty: input.difficulty || '基础',
       source: input.source || '',
-      images: [],
+      images: normalizeImages(input.images as unknown as Array<QuestionImage | string>),
+      isFeatured: input.isFeatured ?? false,
+      featuredReason: input.featuredReason || '',
+      featuredAt: input.isFeatured ? input.featuredAt || time : null,
+      contentFormat: input.contentFormat || 'plain',
       createdAt: time,
       updatedAt: time,
     }
@@ -499,9 +552,18 @@ export const localApi = {
     const question = db.questions.find((item) => item._id === questionId)
     if (!question) throw new Error('题目不存在')
     assertEditableBank(db, question.bankId)
+    const willBeFeatured = input.isFeatured ?? question.isFeatured ?? false
     Object.assign(question, {
       ...input,
       title: input.title?.trim() || question.title,
+      images:
+        input.images === undefined
+          ? question.images
+          : normalizeImages(input.images as unknown as Array<QuestionImage | string>),
+      isFeatured: willBeFeatured,
+      featuredReason: input.featuredReason ?? question.featuredReason ?? '',
+      featuredAt: willBeFeatured ? input.featuredAt || question.featuredAt || nowIso() : null,
+      contentFormat: input.contentFormat || question.contentFormat || 'plain',
       updatedAt: nowIso(),
     })
     refreshBankMeta(db, question.bankId)
@@ -590,5 +652,92 @@ export const localApi = {
         node: nodeMap.get(question.nodeId),
       }))
       .sort((a, b) => b.question.updatedAt.localeCompare(a.question.updatedAt))
+  },
+
+  async listFeaturedQuestions(): Promise<FeaturedQuestion[]> {
+    const db = readDb()
+    const publicBanks = db.banks.filter((bank) => bank.visibility === 'public')
+    const bankMap = new Map(publicBanks.map((bank) => [bank._id, bank]))
+    const nodeMap = new Map(db.nodes.map((node) => [node._id, node]))
+    return db.questions
+      .filter((question) => question.isFeatured && bankMap.has(question.bankId))
+      .map((question) => ({
+        question: normalizeQuestion(question),
+        bank: bankMap.get(question.bankId)!,
+        node: nodeMap.get(question.nodeId),
+      }))
+      .sort((a, b) =>
+        String(b.question.featuredAt || b.question.updatedAt).localeCompare(String(a.question.featuredAt || a.question.updatedAt)),
+      )
+      .slice(0, 1)
+  },
+
+  async listMaterials(keyword = '', category = '', course = '', sortBy = 'latest') {
+    const db = readDb()
+    const key = normalizeKeyword(keyword)
+    return db.materials
+      .filter((material) => {
+        const matchesKeyword =
+          !key ||
+          [material.title, material.description, material.course, material.school, material.year, material.fileName, material.uploaderName]
+            .join(' ')
+            .toLowerCase()
+            .includes(key)
+        return matchesKeyword && (!category || material.category === category) && (!course || material.course.includes(course))
+      })
+      .sort((a, b) =>
+        sortBy === 'downloads'
+          ? b.downloadCount - a.downloadCount || b.createdAt.localeCompare(a.createdAt)
+          : b.createdAt.localeCompare(a.createdAt),
+      )
+  },
+
+  async createMaterial(input: MaterialInput) {
+    const db = readDb()
+    const user = getOrCreateUser(db)
+    const time = nowIso()
+    const material: Material = {
+      _id: createId('material'),
+      title: input.title.trim(),
+      description: input.description || '',
+      category: input.category || '其他',
+      course: input.course || '线性代数',
+      school: input.school || '',
+      year: input.year || '',
+      fileID: input.fileID,
+      fileUrl: input.fileUrl || input.fileID,
+      fileName: input.fileName,
+      fileType: input.fileType,
+      fileSize: input.fileSize,
+      uploaderId: user._id,
+      uploaderName: user.nickname,
+      downloadCount: 0,
+      createdAt: time,
+      updatedAt: time,
+    }
+    db.materials.push(material)
+    writeDb(db)
+    return material
+  },
+
+  async incrementMaterialDownloadCount(materialId: string) {
+    const db = readDb()
+    const material = db.materials.find((item) => item._id === materialId)
+    if (!material) throw new Error('资料不存在')
+    material.downloadCount += 1
+    material.updatedAt = nowIso()
+    writeDb(db)
+    return material
+  },
+
+  async deleteMaterial(materialId: string) {
+    const db = readDb()
+    const user = getOrCreateUser(db)
+    const material = db.materials.find((item) => item._id === materialId)
+    if (!material) throw new Error('资料不存在')
+    if (material.uploaderId !== user._id) throw new Error('只有上传者可以删除资料')
+    db.materials = db.materials.filter((item) => item._id !== materialId)
+    writeDb(db)
+    return true
   },
 }

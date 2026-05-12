@@ -46,8 +46,8 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :disabled="submitDisabled" @click="submit">保存</el-button>
+      <el-button :disabled="saving" @click="visible = false">取消</el-button>
+      <el-button type="primary" :loading="saving" :disabled="submitDisabled" @click="submit">保存</el-button>
     </template>
   </el-dialog>
 </template>
@@ -60,6 +60,7 @@ import type { Bank, BankInput } from '@/types/models'
 const props = defineProps<{
   modelValue: boolean
   bank?: Bank | null
+  saving?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -84,6 +85,7 @@ const form = reactive<BankInput>({
 })
 
 const submitDisabled = computed(() => {
+  if (props.saving) return true
   if (!form.title.trim()) return true
   return !props.bank && createMode.value === 'template' && !form.templateId
 })

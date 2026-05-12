@@ -56,6 +56,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import { bankService } from '@/services/bankService'
 import { nodeService } from '@/services/nodeService'
 import { questionService } from '@/services/questionService'
+import { resolveQuestionImageUrls } from '@/services/storageService'
 import type { BankDetail, BankNode, NodeInput, Question, QuestionInput } from '@/types/models'
 
 const props = defineProps<{ bankId: string }>()
@@ -75,6 +76,7 @@ onMounted(loadDetail)
 
 async function loadDetail() {
   detail.value = await bankService.getBankDetail(props.bankId)
+  await resolveQuestionImageUrls(detail.value.questions)
   selectedNode.value = detail.value.nodes[0] || null
   selectedQuestion.value = selectedNode.value ? detail.value.questions.find((q) => q.nodeId === selectedNode.value?._id) || null : null
 }

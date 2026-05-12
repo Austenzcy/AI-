@@ -20,21 +20,51 @@
       </article>
     </section>
 
-    <BankFormDialog v-model="createDialogVisible" @submit="createBank" />
+    <section class="featured-section content-card">
+      <div class="section-head">
+        <div>
+          <h2>好题推介</h2>
+          <p>从公开题库中手动精选一道值得复习的题目。</p>
+        </div>
+        <el-button v-if="featured" text type="primary" @click="router.push(`/bank/${featured.bank._id}`)">查看详情</el-button>
+      </div>
+      <article v-if="featured" class="featured-card">
+        <div class="featured-meta">
+          <el-tag size="small">{{ featured.bank.title }}</el-tag>
+          <el-tag v-if="featured.question.source" size="small" effect="plain">{{ featured.question.source }}</el-tag>
+          <el-tag v-for="tag in featured.question.tags" :key="tag" size="small" effect="plain">{{ tag }}</el-tag>
+        </div>
+        <h3>{{ featured.question.title }}</h3>
+        <p v-if="featured.question.featuredReason" class="reason">{{ featured.question.featuredReason }}</p>
+        <RichMathContent :text="featured.question.questionText" empty-text="暂无题目正文" />
+        <div v-if="featured.question.images?.length" class="featured-images">
+          <img v-for="image in featured.question.images" :key="image.fileID" :src="image.url || image.fileID" :alt="image.name" />
+        </div>
+      </article>
+      <EmptyState v-else title="暂时还没有好题推介" description="欢迎之后来看看。" />
+    </section>
+
+    <BankFormDialog v-model="createDialogVisible" :saving="saving" @submit="createBank" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Collection, EditPen, Share, Search, Cpu } from '@element-plus/icons-vue'
+import { Collection, Cpu, EditPen, Search, Share } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import BankFormDialog from '@/components/BankFormDialog.vue'
+import EmptyState from '@/components/EmptyState.vue'
+import RichMathContent from '@/components/RichMathContent.vue'
 import { bankService } from '@/services/bankService'
-import type { BankInput } from '@/types/models'
+import { questionService } from '@/services/questionService'
+import { resolveQuestionImageUrls } from '@/services/storageService'
+import type { BankInput, FeaturedQuestion } from '@/types/models'
 
 const router = useRouter()
 const createDialogVisible = ref(false)
+const saving = ref(false)
+const featured = ref<FeaturedQuestion | null>(null)
 
 const features = [
   { title: '自定义题库结构', description: '按大类、题型、小技巧整理知识脉络。', icon: Collection },
@@ -44,11 +74,35 @@ const features = [
   { title: '后续 AI 能力', description: '预留解答、题型识别和相似题推荐接口。', icon: Cpu },
 ]
 
+onMounted(loadFeatured)
+
+async function loadFeatured() {
+  try {
+    const data = await questionService.listFeaturedQuestions()
+    await resolveQuestionImageUrls(data.map((item) => item.question))
+    featured.value = data[0] || null
+  } catch (error) {
+    console.error('[HomeView] load featured question failed', error)
+  }
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : '云函数调用失败，请查看控制台日志'
+}
+
 async function createBank(input: BankInput) {
-  const bank = await bankService.createBank(input)
-  createDialogVisible.value = false
-  ElMessage.success('题库已创建')
-  router.push(`/bank/${bank._id}/edit`)
+  saving.value = true
+  try {
+    const bank = await bankService.createBank(input)
+    createDialogVisible.value = false
+    ElMessage.success('题库已创建')
+    router.push(`/bank/${bank._id}/edit`)
+  } catch (error) {
+    console.error('[HomeView] create bank failed', error)
+    ElMessage.error(`保存失败：${errorMessage(error)}`)
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -122,6 +176,75 @@ h1 {
   margin: 0;
   color: #61758a;
   line-height: 1.6;
+}
+
+.featured-section {
+  margin-top: 18px;
+  padding: 22px;
+}
+
+.section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.section-head h2,
+.section-head p,
+.featured-card h3,
+.reason {
+  margin: 0;
+}
+
+.featured-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.featured-images img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid #e2ebf3;
+  background: #eef3f8;
+}
+
+.section-head h2 {
+  color: #102a43;
+  font-size: 22px;
+}
+
+.section-head p {
+  margin-top: 6px;
+  color: #61758a;
+}
+
+.featured-card {
+  display: grid;
+  gap: 12px;
+}
+
+.featured-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.featured-card h3 {
+  color: #102a43;
+  font-size: 20px;
+}
+
+.reason {
+  padding: 10px 12px;
+  border-left: 3px solid #1f8ef1;
+  background: #f2f8ff;
+  color: #41586f;
+  line-height: 1.7;
 }
 
 @media (max-width: 760px) {
