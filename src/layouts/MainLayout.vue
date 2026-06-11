@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <el-container class="app-shell">
     <el-header class="app-header">
       <RouterLink class="brand" to="/">
@@ -9,6 +9,7 @@
         <RouterLink to="/my-banks">我的题库</RouterLink>
         <RouterLink to="/public-banks">公开题库</RouterLink>
         <RouterLink to="/materials">公开资料</RouterLink>
+        <RouterLink to="/import-bank">题库导入</RouterLink>
         <RouterLink to="/search">题目搜索</RouterLink>
         <RouterLink to="/ai-assistant">AI 助手</RouterLink>
       </nav>
@@ -161,3 +162,5 @@ async function handleCommand(command: string) {
   }
 }
 </style>
+
+

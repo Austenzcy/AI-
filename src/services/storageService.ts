@@ -1,10 +1,11 @@
-import { ensureCloudbaseAuth, getCloudbaseApp } from '@/config/cloudbase'
+﻿import { ensureCloudbaseAuth, getCloudbaseApp } from '@/config/cloudbase'
 import type { QuestionImage } from '@/types/models'
 
 const IMAGE_TYPES = ['image/png', 'image/jpg', 'image/jpeg', 'image/webp']
 const MATERIAL_EXTENSIONS = ['pdf', 'doc', 'docx', 'png', 'jpg', 'jpeg', 'webp']
 const IMAGE_MAX_SIZE = 5 * 1024 * 1024
 const MATERIAL_MAX_SIZE = 50 * 1024 * 1024
+const DOCX_MAX_SIZE = 20 * 1024 * 1024
 
 function safeFileName(name: string) {
   const cleaned = name.replace(/[\\/:*?"<>|\s]+/g, '-')
@@ -67,6 +68,17 @@ export async function uploadMaterialFile(file: File, userId: string) {
   const cloudPath = `public-materials/${userId}/${Date.now()}-${safeFileName(file.name)}`
   return uploadFile(cloudPath, file)
 }
+export function validateImportDocx(file: File) {
+  const extension = file.name.split('.').pop()?.toLowerCase() || ''
+  if (extension !== 'docx') throw new Error('仅支持 .docx 文件')
+  if (file.size > DOCX_MAX_SIZE) throw new Error('DOCX 文件不能超过 20MB')
+}
+
+export async function uploadImportDocx(file: File, userId: string) {
+  validateImportDocx(file)
+  const cloudPath = `bank-imports/${userId}/${Date.now()}-${safeFileName(file.name)}`
+  return uploadFile(cloudPath, file)
+}
 
 export async function getTempFileUrls(fileIDs: string[]): Promise<Record<string, string>> {
   const cloudFileIDs = fileIDs.filter((fileID) => fileID && !fileID.startsWith('local://'))
@@ -104,3 +116,6 @@ export async function deleteQuestionImage(fileID: string) {
   await app.deleteFile({ fileList: [fileID] })
   return true
 }
+
+
+

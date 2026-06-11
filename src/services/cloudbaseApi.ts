@@ -1,5 +1,5 @@
-import { ensureCloudbaseAuth, getCloudbaseApp, getCloudbaseClientUser, logCloudbaseDebug } from '@/config/cloudbase'
-import type { BankInput, MaterialInput, NodeInput, QuestionInput, User } from '@/types/models'
+﻿import { ensureCloudbaseAuth, getCloudbaseApp, getCloudbaseClientUser, logCloudbaseDebug } from '@/config/cloudbase'
+import type { BankInput, MaterialInput, NodeInput, ParsedBankImport, QuestionInput, User } from '@/types/models'
 
 function normalizeCloudbaseError(error: unknown) {
   if (error instanceof Error) return error.message
@@ -59,4 +59,8 @@ export const cloudbaseApi = {
   createMaterial: (input: MaterialInput) => callBankApi('createMaterial', { input }),
   incrementMaterialDownloadCount: (materialId: string) => callBankApi('incrementMaterialDownloadCount', { materialId }),
   deleteMaterial: (materialId: string) => callBankApi('deleteMaterial', { materialId }),
+  parseDocxBankPreview: (fileID: string, fileName: string) =>
+    callBankApi('parseDocxBankPreview', { fileID, fileName }),
+  confirmDocxBankImport: (data: ParsedBankImport) => callBankApi('confirmDocxBankImport', { data }),
 }
+

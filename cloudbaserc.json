@@ -1,5 +1,15 @@
 {
   "envId": "aistudy-d2gsm21rg37988a65",
+  "functionRoot": "cloudfunctions",
+  "functions": [
+    {
+      "name": "bankApi",
+      "runtime": "Nodejs20.19",
+      "handler": "index.main",
+      "timeout": 30,
+      "memorySize": 256
+    }
+  ],
   "framework": {
     "name": "linear-algebra-learning-assistant",
     "plugins": {

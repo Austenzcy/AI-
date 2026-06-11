@@ -1,4 +1,4 @@
-import { bankTemplates, type BankTemplateNode } from '@/data/bankTemplates'
+﻿import { bankTemplates, type BankTemplateNode } from '@/data/bankTemplates'
 import type {
   Bank,
   BankDetail,
@@ -12,6 +12,7 @@ import type {
   Question,
   QuestionImage,
   QuestionInput,
+  ParsedBankImport,
   SearchResult,
   User,
 } from '@/types/models'
@@ -740,4 +741,111 @@ export const localApi = {
     writeDb(db)
     return true
   },
+  async parseDocxBankPreview(_fileID: string, fileName = '本地示例.docx'): Promise<ParsedBankImport> {
+    const now = nowIso()
+    return {
+      bank: {
+        title: fileName.replace(/\.docx$/i, '') || 'DOCX 导入题库示例',
+        description: '本地模式示例预览。CloudBase 模式会解析真实 DOCX 文件。',
+        course: '线性代数',
+        school: '',
+        visibility: 'private',
+      },
+      nodes: [
+        { tempId: 'local-node-1', parentTempId: null, nodeName: 'L1 线性方程组', nodeType: '大类', order: 1 },
+        { tempId: 'local-node-2', parentTempId: 'local-node-1', nodeName: 'B1 基础解系', nodeType: '题型', order: 1 },
+      ],
+      questions: [
+        {
+          tempId: `local-question-${now}`,
+          nodeTempId: 'local-node-2',
+          title: 'DOCX 导入示例题',
+          questionText: '设 $r(A)=2$，求齐次线性方程组基础解系向量个数。',
+          idea: '基础解系向量个数 = 未知量个数 - 秩。',
+          answerText: '如果未知量个数为 4，则基础解系含 2 个向量。',
+          tags: ['DOCX导入', '基础解系'],
+          difficulty: '基础',
+          source: '本地示例',
+        },
+      ],
+      warnings: ['本地模式返回示例数据；真实 DOCX 解析请切换 CloudBase 模式。'],
+    }
+  },
+
+  async confirmDocxBankImport(data: ParsedBankImport) {
+    const db = readDb()
+    const user = getOrCreateUser(db)
+    const time = nowIso()
+    const bankId = createId('bank')
+    const bank: Bank = {
+      _id: bankId,
+      title: data.bank.title.trim(),
+      description: data.bank.description || '',
+      course: data.bank.course || '线性代数',
+      school: data.bank.school || '',
+      authorId: user._id,
+      authorName: user.nickname,
+      visibility: data.bank.visibility === 'public' ? 'public' : 'private',
+      classId: null,
+      className: null,
+      originalBankId: null,
+      originalAuthorName: null,
+      createdFromTemplate: false,
+      templateId: null,
+      questionCount: 0,
+      favoriteCount: 0,
+      viewCount: 0,
+      copyCount: 0,
+      tags: [],
+      createdAt: time,
+      updatedAt: time,
+    }
+    db.banks.push(bank)
+    const nodeMap = new Map<string, string>()
+    data.nodes.forEach((node) => {
+      const nodeId = createId('node')
+      nodeMap.set(node.tempId, nodeId)
+      db.nodes.push({
+        _id: nodeId,
+        bankId,
+        parentId: node.parentTempId ? nodeMap.get(node.parentTempId) || null : null,
+        nodeName: node.nodeName,
+        nodeType: node.nodeType,
+        description: '',
+        order: node.order || 1,
+        createdAt: time,
+        updatedAt: time,
+      })
+    })
+    data.questions.forEach((question) => {
+      const nodeId = nodeMap.get(question.nodeTempId)
+      if (!nodeId) return
+      db.questions.push({
+        _id: createId('question'),
+        bankId,
+        nodeId,
+        title: question.title,
+        questionText: question.questionText || '',
+        idea: question.idea || '',
+        answerText: question.answerText || '',
+        tags: question.tags || [],
+        difficulty: question.difficulty || '中等',
+        source: question.source || 'DOCX导入',
+        images: [],
+        isFeatured: false,
+        featuredReason: '',
+        featuredAt: null,
+        contentFormat: 'plain',
+        createdAt: time,
+        updatedAt: time,
+      })
+    })
+    refreshBankMeta(db, bankId)
+    writeDb(db)
+    return { bankId }
+  },
 }
+
+
+
+

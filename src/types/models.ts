@@ -1,4 +1,4 @@
-export type Visibility = 'private' | 'class' | 'public'
+﻿export type Visibility = 'private' | 'class' | 'public'
 export type NodeType = '大类' | '题型' | '小技巧' | '其他'
 export type Difficulty = '基础' | '中等' | '困难'
 export type LoginType = 'anonymous' | 'email' | 'unknown'
@@ -131,6 +131,41 @@ export interface FeaturedQuestion {
   node?: BankNode
 }
 
+
+export interface ParsedImportBankInfo {
+  title: string
+  description: string
+  course: string
+  school?: string
+  visibility: 'private' | 'public'
+}
+
+export interface ParsedImportNode {
+  tempId: string
+  parentTempId: string | null
+  nodeName: string
+  nodeType: NodeType
+  order: number
+}
+
+export interface ParsedImportQuestion {
+  tempId: string
+  nodeTempId: string
+  title: string
+  questionText: string
+  idea: string
+  answerText: string
+  tags: string[]
+  difficulty: Difficulty
+  source: string
+}
+
+export interface ParsedBankImport {
+  bank: ParsedImportBankInfo
+  nodes: ParsedImportNode[]
+  questions: ParsedImportQuestion[]
+  warnings?: string[]
+}
 export type BankInput = Pick<Bank, 'title' | 'description' | 'course' | 'school' | 'visibility'> & {
   templateId?: string | null
   createdFromTemplate?: boolean
@@ -170,3 +205,4 @@ export type MaterialInput = Pick<
   | 'fileType'
   | 'fileSize'
 >
+

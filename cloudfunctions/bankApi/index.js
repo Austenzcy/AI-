@@ -1,4 +1,7 @@
 const cloudbase = require('@cloudbase/node-sdk')
+const https = require('https')
+const mammoth = require('mammoth')
+const cheerio = require('cheerio')
 
 const app = cloudbase.init({ env: cloudbase.SYMBOL_CURRENT_ENV })
 const db = app.database()
@@ -344,6 +347,210 @@ function sortPublicBanks(a, b) {
   )
 }
 
+
+function createTempId(prefix) {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+function splitTags(value) {
+  return String(value || '')
+    .split(/[，,、\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function normalizeDifficultyValue(value, warnings) {
+  const text = String(value || '').trim()
+  if (['基础', '中等', '困难'].includes(text)) return text
+  if (text) warnings.push(`难度“${text}”不合法，已默认中等。`)
+  return '中等'
+}
+
+function appendQuestionField(question, field, text) {
+  if (!question || !field || !text) return
+  question[field] = question[field] ? `${question[field]}\n${text}` : text
+}
+
+async function getTempFileURL(fileID) {
+  const result = await app.getTempFileURL({ fileList: [fileID] })
+  const file = result.fileList && result.fileList[0]
+  if (!file || !file.tempFileURL) throw new Error('无法获取 DOCX 临时下载链接')
+  return file.tempFileURL
+}
+
+function downloadBuffer(url) {
+  return new Promise((resolve, reject) => {
+    https
+      .get(url, (response) => {
+        if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+          downloadBuffer(response.headers.location).then(resolve).catch(reject)
+          return
+        }
+        if (response.statusCode !== 200) {
+          reject(new Error(`DOCX 下载失败，状态码 ${response.statusCode}`))
+          response.resume()
+          return
+        }
+        const chunks = []
+        response.on('data', (chunk) => chunks.push(chunk))
+        response.on('end', () => resolve(Buffer.concat(chunks)))
+      })
+      .on('error', reject)
+  })
+}
+
+function parseDocxHtmlToImport(html, fileName) {
+  const $ = cheerio.load(html)
+  const warnings = []
+  const bank = {
+    title: '',
+    description: '',
+    course: '线性代数',
+    school: '',
+    visibility: 'private',
+  }
+  const nodes = []
+  const questions = []
+  let currentCategory = null
+  let currentType = null
+  let currentTip = null
+  let currentQuestion = null
+  let currentField = ''
+  const orderCounter = { root: 0 }
+
+  function nextOrder(parentTempId) {
+    const key = parentTempId || 'root'
+    orderCounter[key] = (orderCounter[key] || 0) + 1
+    return orderCounter[key]
+  }
+
+  function currentNodeId() {
+    return currentTip?.tempId || currentType?.tempId || currentCategory?.tempId || ''
+  }
+
+  function pushNode(nodeName, nodeType, parentTempId) {
+    const name = String(nodeName || '').trim()
+    if (!name) return null
+    const node = {
+      tempId: createTempId('node'),
+      parentTempId: parentTempId || null,
+      nodeName: name,
+      nodeType,
+      order: nextOrder(parentTempId || null),
+    }
+    nodes.push(node)
+    return node
+  }
+
+  function startQuestion(title) {
+    const nodeTempId = currentNodeId()
+    const questionTitle = String(title || '').trim() || `未命名题目 ${questions.length + 1}`
+    if (!nodeTempId) warnings.push(`题目“${questionTitle}”未找到所属节点，请检查 DOCX 标题层级。`)
+    currentQuestion = {
+      tempId: createTempId('question'),
+      nodeTempId,
+      title: questionTitle,
+      questionText: '',
+      idea: '',
+      answerText: '',
+      tags: [],
+      difficulty: '中等',
+      source: 'DOCX导入',
+    }
+    questions.push(currentQuestion)
+    currentField = 'questionText'
+  }
+
+  function handleParagraph(rawText) {
+    const text = String(rawText || '').replace(/\u00a0/g, ' ').trim()
+    if (!text) return
+    const fieldMatch = text.match(/^(题目正文|解题思路|详细解析|标签|难度|来源)[:：]\s*(.*)$/)
+    const titleMatch = text.match(/^题目[:：]\s*(.*)$/)
+    if (titleMatch) {
+      startQuestion(titleMatch[1])
+      return
+    }
+    if (fieldMatch) {
+      const label = fieldMatch[1]
+      const rest = fieldMatch[2] || ''
+      if (!currentQuestion) {
+        warnings.push(`发现“${label}”字段，但前面没有“题目：”。`)
+        return
+      }
+      if (label === '题目正文') currentField = 'questionText'
+      if (label === '解题思路') currentField = 'idea'
+      if (label === '详细解析') currentField = 'answerText'
+      if (label === '标签') {
+        currentQuestion.tags = splitTags(rest)
+        currentField = ''
+        return
+      }
+      if (label === '难度') {
+        currentQuestion.difficulty = normalizeDifficultyValue(rest, warnings)
+        currentField = ''
+        return
+      }
+      if (label === '来源') {
+        currentQuestion.source = rest || 'DOCX导入'
+        currentField = ''
+        return
+      }
+      appendQuestionField(currentQuestion, currentField, rest)
+      return
+    }
+    appendQuestionField(currentQuestion, currentField, text)
+  }
+
+  $('h1,h2,h3,h4,p').each((_index, element) => {
+    const tag = element.tagName.toLowerCase()
+    const text = $(element).text().trim()
+    if (!text) return
+    if (tag === 'h1') {
+      if (!bank.title) bank.title = text
+      return
+    }
+    if (tag === 'h2') {
+      currentCategory = pushNode(text, '大类', null)
+      currentType = null
+      currentTip = null
+      return
+    }
+    if (tag === 'h3') {
+      if (!currentCategory) warnings.push(`题型“${text}”前缺少标题 2 大类。`)
+      currentType = pushNode(text, '题型', currentCategory?.tempId || null)
+      currentTip = null
+      return
+    }
+    if (tag === 'h4') {
+      if (!currentType && !currentCategory) warnings.push(`小技巧“${text}”前缺少标题 2 或标题 3。`)
+      currentTip = pushNode(text, '小技巧', currentType?.tempId || currentCategory?.tempId || null)
+      return
+    }
+    handleParagraph(text)
+  })
+
+  if (!bank.title) {
+    bank.title = String(fileName || '').replace(/\.docx$/i, '') || 'DOCX 导入题库'
+    warnings.push('未识别到题库标题，已使用文件名作为题库标题。')
+  }
+  if (!nodes.length) warnings.push('未识别到任何节点，请检查是否使用了 Word 标题 2 / 标题 3 / 标题 4。')
+  if (!questions.length) warnings.push('未识别到任何题目，请检查是否使用了“题目：”字段。')
+  questions.forEach((question) => {
+    if (!question.questionText) warnings.push(`题目“${question.title}”缺少题目正文。`)
+    if (!question.nodeTempId) warnings.push(`题目“${question.title}”没有所属节点，确认导入前请在预览页选择节点。`)
+  })
+
+  return { bank, nodes, questions, warnings }
+}
+
+function validateImportPayload(data) {
+  if (!data || !data.bank || !Array.isArray(data.nodes) || !Array.isArray(data.questions)) {
+    throw new Error('导入数据格式不正确')
+  }
+  if (!String(data.bank.title || '').trim()) throw new Error('未识别到题库标题')
+  if (!data.nodes.length) throw new Error('未识别到任何节点')
+  if (!data.questions.length) throw new Error('未识别到任何题目')
+}
 exports.main = async (event, context) => {
   try {
     const action = event.action
@@ -804,8 +1011,117 @@ exports.main = async (event, context) => {
       return ok(true)
     }
 
-    throw new Error(`未知操作：${action}`)
+
+    if (action === 'parseDocxBankPreview') {
+      const fileID = String(payload.fileID || '').trim()
+      const fileName = String(payload.fileName || '导入题库.docx')
+      if (!fileID) throw new Error('缺少 DOCX 文件 fileID')
+      try {
+        console.log('[bankApi] parseDocxBankPreview start', { action, fileID, fileName })
+        const url = await getTempFileURL(fileID)
+        const buffer = await downloadBuffer(url)
+        const result = await mammoth.convertToHtml({ buffer })
+        const parsed = parseDocxHtmlToImport(result.value || '', fileName)
+        if (result.messages && result.messages.length) {
+          parsed.warnings = [
+            ...(parsed.warnings || []),
+            ...result.messages.map((message) => `Word 解析提示：${message.message || message.type}`),
+          ]
+        }
+        console.log('[bankApi] parseDocxBankPreview done', {
+          action,
+          nodeCount: parsed.nodes.length,
+          questionCount: parsed.questions.length,
+          warningCount: parsed.warnings.length,
+        })
+        return ok(parsed)
+      } catch (err) {
+        console.error('[bankApi] parse DOCX failed', { action, fileID, stage: 'parseDocxBankPreview', err })
+        throw new Error('DOCX 解析失败，请检查文档格式是否符合要求')
+      }
+    }
+
+    if (action === 'confirmDocxBankImport') {
+      const data = payload.data || payload
+      validateImportPayload(data)
+      const time = now()
+      const bank = {
+        title: String(data.bank.title || '').trim(),
+        description: data.bank.description || '',
+        course: data.bank.course || '线性代数',
+        school: data.bank.school || '',
+        authorId: user._id,
+        authorName: user.nickname || (user.email ? String(user.email).split('@')[0] : '导入者'),
+        visibility: data.bank.visibility === 'public' ? 'public' : 'private',
+        classId: null,
+        className: null,
+        originalBankId: null,
+        originalAuthorName: null,
+        createdFromTemplate: false,
+        templateId: null,
+        questionCount: 0,
+        favoriteCount: 0,
+        viewCount: 0,
+        copyCount: 0,
+        tags: [],
+        createdAt: time,
+        updatedAt: time,
+      }
+      const bankResult = await collections.banks.add(bank)
+      const bankId = bankResult.id
+      const nodeMap = {}
+      for (const node of data.nodes) {
+        const parentId = node.parentTempId ? nodeMap[node.parentTempId] || null : null
+        const nodeData = {
+          bankId,
+          parentId,
+          nodeName: String(node.nodeName || '').trim() || '未命名节点',
+          nodeType: ['大类', '题型', '小技巧', '其他'].includes(node.nodeType) ? node.nodeType : '其他',
+          description: '',
+          order: Number(node.order || 1),
+          createdAt: time,
+          updatedAt: time,
+        }
+        const result = await collections.nodes.add(nodeData)
+        nodeMap[node.tempId] = result.id
+      }
+      for (const question of data.questions) {
+        const nodeId = nodeMap[question.nodeTempId]
+        if (!nodeId) throw new Error(`题目“${question.title || '未命名题目'}”缺少所属节点`)
+        const questionData = {
+          bankId,
+          nodeId,
+          title: String(question.title || '').trim() || '未命名题目',
+          questionText: question.questionText || '',
+          idea: question.idea || '',
+          answerText: question.answerText || '',
+          tags: Array.isArray(question.tags) ? question.tags.filter(Boolean) : [],
+          difficulty: ['基础', '中等', '困难'].includes(question.difficulty) ? question.difficulty : '中等',
+          source: question.source || 'DOCX导入',
+          images: [],
+          isFeatured: false,
+          featuredReason: '',
+          featuredAt: null,
+          contentFormat: 'plain',
+          createdAt: time,
+          updatedAt: time,
+        }
+        await collections.questions.add(questionData)
+      }
+      await refreshBankMeta(bankId)
+      console.log('[bankApi] confirmDocxBankImport done', {
+        action,
+        bankId,
+        nodeCount: data.nodes.length,
+        questionCount: data.questions.length,
+      })
+      return ok({ bankId })
+    }    throw new Error(`未知操作：${action}`)
   } catch (error) {
     return fail(error)
   }
 }
+
+
+
+
